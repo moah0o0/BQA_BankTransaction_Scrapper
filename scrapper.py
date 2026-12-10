@@ -1,9 +1,11 @@
+import ssl
 import time
 import traceback
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import requests
+from requests.adapters import HTTPAdapter
 from dateutil.relativedelta import relativedelta
 from pocketbase import PocketBase
 from zoneinfo import ZoneInfo
@@ -24,6 +26,9 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 REQUEST_TIMEOUT = 30  # 응답 없을 때 job이 영원히 멈추는 것 방지 (max_instances=1)
+# 2026-11-12부터 우체국 서버가 TLS 1.2 RSA 키교환 cipher만 허용 (ECDHE/GCM 거부).
+# Python 기본 cipher 목록에는 없어서 handshake failure가 나므로 명시적으로 추가한다.
+EPOST_CIPHERS = "DEFAULT:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA"
 TYPE_MAP = {"입금": "수입", "지급": "지출", "지급취소": "수입"}
 PERIOD_DELTA = {
     "month": relativedelta(months=1) - relativedelta(days=1),
@@ -32,11 +37,26 @@ PERIOD_DELTA = {
 }
 
 
+class _EpostAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        ctx = ssl.create_default_context()
+        ctx.set_ciphers(EPOST_CIPHERS)
+        kwargs["ssl_context"] = ctx
+        super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, proxy, **kwargs):
+        ctx = ssl.create_default_context()
+        ctx.set_ciphers(EPOST_CIPHERS)
+        kwargs["ssl_context"] = ctx
+        return super().proxy_manager_for(proxy, **kwargs)
+
+
 class PostbankScrapper:
     def __init__(self, account: "BankAccount", pb: PocketBase):
         self.account = account
         self.pb = pb
         self.session = requests.Session()
+        self.session.mount("https://epostbank.go.kr", _EpostAdapter())
 
     def _log(self, level: str, msg: str, error: Exception | None = None) -> None:
         try:
